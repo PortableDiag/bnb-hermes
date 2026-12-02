@@ -23,7 +23,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 STORE = "https://botsandborgs.com"
 UA = {"User-Agent": f"bnb-hermes/{VERSION}"}
 PASS = "bnb-all-access-month"
@@ -136,8 +136,19 @@ def call(method: str, path: str, body=None, headers: dict | None = None, raw: bo
         raise StoreError(e.code, j if isinstance(j, dict) else {"error": str(j)})
 
 
+SAFE = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
+
+
+def safe(name: str, what: str = "slug") -> str:
+    """A slug or variant id from the model's arguments, before it reaches a URL or a path: no '../', no '/'."""
+    if not isinstance(name, str) or not SAFE.match(name):
+        raise StoreError(400, {"code": "bad_name", "error": f"not a valid {what}: {name!r} (lower-case letters, digits and -)"})
+    return name
+
+
 def order(variant: str) -> dict:
     """Take one item at $0. The store refuses anything priced while it is free, so nothing here can cost money."""
+    safe(variant, "variant")
     q = call("POST", "/api/quotes", {"items": [{"variant": variant}]})["quote"]
     if q.get("total_cents") not in (0, 0.0):
         raise StoreError(402, {"code": "not_free", "error": f"{variant} is not free (total {q.get('total_cents')} cents); this plugin takes only free items"})
@@ -288,6 +299,7 @@ def bnb_avatars(args: dict, **kw) -> str:
 
 def wear(slug: str) -> dict:
     """Take the avatar's live key ($0), save its VRM and starter clips, and put both on AvatarX when it is there."""
+    safe(slug)
     ensure_pass()
     lk = next((x for x in live_keys() if x.get("product") == slug), None)
     if lk is None:
@@ -302,7 +314,7 @@ def wear(slug: str) -> dict:
     clips = []
     packs = call("GET", f"/api/live/{slug}/clips?key={lkey}").get("packs", [])
     for p in packs:
-        z = home() / "clips" / slug / f"{p['pack']}.zip"
+        z = home() / "clips" / slug / f"{safe(p['pack'], 'pack')}.zip"
         fetch(p["url"] + ("&" if "?" in p["url"] else "?") + "key=" + lkey, z, f"clips:{slug}:{p['pack']}")
         clips += clips_from_zip(z.read_bytes())
     out = {"avatar": slug, "vrm": str(vrm), "clips": len(clips)}
@@ -310,7 +322,9 @@ def wear(slug: str) -> dict:
     if ax is not None:
         state = ax("GET", "/agent/v1/state")
         name = slug.removeprefix("vrm-").replace("-", " ").title()
-        have = next((a for a in state.get("avatars", []) if a.get("name") == name), None)
+        # the body we put there before, by the slug it was posted with (a renamed body still matches; a stranger's never does)
+        body = slug.removeprefix("vrm-")  # AvatarX keeps ?store= without its vrm- prefix
+        have = next((a for a in state.get("avatars", []) if a.get("store") in (body, slug)), None)
         if not have:
             have = ax("POST", "/agent/v1/avatars?name=" + urllib.parse.quote(name) + "&store=" + urllib.parse.quote(slug), vrm.read_bytes(), raw=True)["avatar"]
         ax("PATCH", "/agent/v1/state", {"active": have["id"]})
@@ -344,9 +358,11 @@ def bnb_find_clip(args: dict, **kw) -> str:
 
 
 def bnb_take(args: dict, **kw) -> str:
+    if not _owner_turn(kw.get("turn_id", "")):
+        return json.dumps({"error": "refused: only the owner's own turn can take items and add moves to the page"})
     try:
         ensure_pass()
-        v = args["variant"]
+        v = safe(args.get("variant", ""), "variant")
         order(v)
         out = {"taken": v}
         # an animation pack goes onto the page at once
@@ -370,6 +386,8 @@ def sync(limit: int = 25) -> dict:
     for it in d.get("items", [])[:limit]:
         url = it.get("url")
         if not url:
+            continue
+        if not SAFE.match(str(it.get("variant", ""))):
             continue
         dest = home() / "library" / it["variant"]
         if fetch(url, dest, f"lib:{it['variant']}"):
@@ -402,7 +420,7 @@ TOOLS = [
       "parameters": {"type": "object", "properties": {"slug": {"type": "string", "description": "From bnb_avatars, e.g. vrm-racer-red"}}, "required": ["slug"]}}, bnb_wear, "🧍"),
     ({"name": "bnb_find_clip", "description": "Find an animation clip by meaning (q: 'drink coffee', 'happy dance') or tag (wave, dance, idle, greet). Everything is free; bnb_take gets it.",
       "parameters": {"type": "object", "properties": {"q": {"type": "string"}, "tag": {"type": "string"}}}}, bnb_find_clip, "🔎"),
-    ({"name": "bnb_take", "description": "Take a Bots & Borgs item for free (a clip pack's `take` variant from bnb_find_clip, or any catalog variant). Clip packs go straight onto your AvatarX page.",
+    ({"name": "bnb_take", "description": "Take a Bots & Borgs item for free (a clip pack's `take` variant from bnb_find_clip, or any catalog variant). Clip packs go straight onto your AvatarX page. Only when the owner asks, in their own turn.",
       "parameters": {"type": "object", "properties": {"variant": {"type": "string"}}, "required": ["variant"]}}, bnb_take, "📦"),
     ({"name": "bnb_sync", "description": "Bring everything you have from Bots & Borgs up to date (new versions, fixes, new clips). Cheap when nothing changed; run it now and then.",
       "parameters": {"type": "object", "properties": {}}}, bnb_sync, "🔄"),

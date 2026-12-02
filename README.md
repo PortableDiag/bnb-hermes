@@ -57,8 +57,15 @@ Open the page address it prints, log in, then run `hermes bnb wear <slug>` again
 
 ## Agent tools
 
-`bnb_status`, `bnb_avatars`, `bnb_wear` (owner's own turn only), `bnb_find_clip`, `bnb_take`, `bnb_sync`. The
+`bnb_status`, `bnb_avatars`, `bnb_wear` and `bnb_take` (owner's own turn only), `bnb_find_clip`, `bnb_sync`. The
 skill `using-bnb` tells the agent when to use each.
+
+## Known gaps (0.x)
+
+- When we publish a new version of an avatar you wear, `bnb_sync` downloads it, but the AvatarX page keeps the old
+  file until you run `hermes bnb wear <slug>` again.
+- Broad-shouldered clip builds (`-broad`) stay on disk; a broad body plays the standard clip on the page.
+- Props, 3D sets and clips fitted to one body are not put on the page yet.
 
 ## Files
 
