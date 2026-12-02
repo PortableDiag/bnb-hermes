@@ -1,7 +1,7 @@
 name: bnb
 label: Bots & Borgs (free 3D avatars and animations)
 kind: standalone
-version: 0.1.0
+version: 0.2.0
 description: >
   bnb_status, bnb_avatars, bnb_wear, bnb_find_clip, bnb_take and bnb_sync: the agent gets a free Bots & Borgs
   3D avatar and animation clips, keeps them current, and shows them on its AvatarX page when that plugin is set up.

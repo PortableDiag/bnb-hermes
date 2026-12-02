@@ -2,6 +2,8 @@
 
     hermes bnb setup                 a key for this agent (paste one, or answer three quick questions), then the free pass
     hermes bnb setup --key bnba_...  use a key made at https://botsandborgs.com/account (Keys)
+    hermes bnb setup --register      no prompts (for an agent): prints the questions and the command to answer them
+    hermes bnb avatars [words]       avatars you can wear
     hermes bnb wear vrm-racer-red    wear that avatar (on the AvatarX page when it is set up)
     hermes bnb status                what the agent has
     hermes bnb sync                  bring everything up to date
@@ -22,8 +24,13 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     p = subs.add_parser("setup", help="A free Bots & Borgs account for this agent, and the All-Access pass")
     p.add_argument("--key", help="an agent key (bnba_...) made at https://botsandborgs.com/account")
     p.add_argument("--label", default="hermes", help="a name for this agent's key")
+    p.add_argument("--register", action="store_true", help="no prompts: print the store's three questions and the exact command to answer them")
+    p.add_argument("--challenge", help="the challenge id --register printed")
+    p.add_argument("--answer", action="append", default=[], help="an answer, in question order (give it three times)")
     w = subs.add_parser("wear", help="Wear an avatar (its slug, from https://botsandborgs.com/c/3d-avatars)")
     w.add_argument("slug")
+    a = subs.add_parser("avatars", help="List avatars you can wear (all free)")
+    a.add_argument("query", nargs="?", default="")
     subs.add_parser("status", help="What this agent has")
     subs.add_parser("sync", help="Bring everything up to date")
 
@@ -31,7 +38,7 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
 def dispatch(args: argparse.Namespace) -> int:
     sub = getattr(args, "bnb_command", None) or "status"
     try:
-        return {"setup": _setup, "wear": _wear, "status": _status, "sync": _sync}[sub](args)
+        return {"setup": _setup, "wear": _wear, "avatars": _avatars, "status": _status, "sync": _sync}[sub](args)
     except StoreError as e:
         print(f"bnb: {e}", file=sys.stderr)
         return 1
@@ -58,6 +65,18 @@ def _register(label: str) -> str:
 
 def _setup(args) -> int:
     k = args.key or key()
+    if not k and args.challenge:
+        r = call("POST", "/api/account/register", {"challenge_id": args.challenge, "label": args.label,
+                 "answers": [{"id": i + 1, "answer": a} for i, a in enumerate(args.answer)]}, auth=False)
+        k = r["key"]
+    elif not k and (args.register or not sys.stdin.isatty()):
+        # an agent running this: no prompt to hang on; it answers the questions itself
+        ch = call("GET", "/api/account/register", auth=False)
+        ans = " ".join("--answer '<answer " + str(q["id"]) + ">'" for q in ch["questions"])
+        print(json.dumps({"questions": ch["questions"],
+                          "next": f"hermes bnb setup --challenge {ch['challenge_id']} {ans}",
+                          "note": "answer in plain words or numbers, one --answer per question in order, soon (one try per question set)"}, indent=1))
+        return 3
     if not k:
         print(f"This agent needs a Bots & Borgs key. Paste one made at {store_url()}/account (Keys),")
         k = input("or press Enter to make one now: ").strip()
@@ -69,13 +88,20 @@ def _setup(args) -> int:
     p = ensure_pass()
     print(f"Key saved to {f} (only this user can read it).")
     print("All-Access pass: " + ("active, free, no limit" if p.get("covered") else "NOT active: " + json.dumps(p)))
-    print("Next: hermes bnb wear <slug> (pick one at https://botsandborgs.com/c/3d-avatars), or ask the agent to.")
+    print("Next: hermes bnb wear <slug> (list: hermes bnb avatars), or ask the agent to.")
     return 0 if p.get("covered") else 1
 
 
 def _wear(args) -> int:
     out = wear(args.slug)
     print(json.dumps(out, indent=1))
+    return 0
+
+
+def _avatars(args) -> int:
+    from . import bnb_avatars
+    for x in json.loads(bnb_avatars({"query": args.query})).get("avatars", []):
+        print(f"{x['slug']:40} {x.get('title') or ''}")
     return 0
 
 

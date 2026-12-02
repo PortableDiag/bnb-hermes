@@ -23,7 +23,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 STORE = "https://botsandborgs.com"
 UA = {"User-Agent": f"bnb-hermes/{VERSION}"}
 PASS = "bnb-all-access-month"
@@ -32,12 +32,26 @@ OWNER_PLATFORMS = ("", "cli", "local", "telegram", "api_server")
 
 # ------------------------------------------------------------------ settings
 
+def _dotenv(name: str) -> str:
+    """A value from $HERMES_HOME/.env (where hermes avatarx setup writes AVATARX_URL/KEY), for a CLI run that did not load it."""
+    try:
+        for line in (Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes") / ".env").read_text().splitlines():
+            k, _, v = line.partition("=")
+            if k.strip() == name:
+                return v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
 def _env(name: str, default: str = "") -> str:
+    v = ""
     try:
         from tools.secrets import get_scoped_secret
-        return (get_scoped_secret(name, default) or default).strip()
+        v = (get_scoped_secret(name, "") or "").strip()
     except Exception:
-        return os.environ.get(name, default).strip()
+        pass
+    return v or os.environ.get(name, "").strip() or _dotenv(name) or default
 
 
 def _session(name: str) -> str:
