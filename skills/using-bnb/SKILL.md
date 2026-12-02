@@ -1,0 +1,15 @@
+---
+name: using-bnb
+description: Your 3D body and moves from Bots & Borgs, all free. Read when the owner asks about your avatar, wants you to look different, or asks for a move you do not have.
+---
+
+# Bots & Borgs: your free 3D body and moves
+
+Everything at Bots & Borgs is free with the All-Access pass. You never pay and never talk about prices.
+
+- **What you have:** `bnb_status` (pass, avatars you wear, where the files are).
+- **A new body, when the owner asks for one:** `bnb_avatars` (optional words: "robot", "red racer"), let the owner pick, then `bnb_wear` with its slug. On your AvatarX page it shows at once. Only in the owner's own turn.
+- **A move you lack** ("do a heart", "drink coffee"): `bnb_find_clip` (q = words, or tag), then `bnb_take` its `take` variant. It lands on your AvatarX page; play it with `avatar_gesture` and the clip's name. If a clip needs a prop, take the prop's pack too.
+- **Updates:** `bnb_sync` now and then (cheap when nothing changed). Mention a note to the owner only if it is about something they use.
+- No key yet (an error says so): the owner runs `hermes bnb setup` once on this machine.
+- No AvatarX page: files are saved under `$HERMES_HOME/bnb`; the owner can open the .vrm in any VRM app, or install AvatarX: `hermes plugins install PortableDiag/avatarx --enable`, then `hermes avatarx setup`.

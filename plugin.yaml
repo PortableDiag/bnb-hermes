@@ -1,0 +1,22 @@
+name: bnb
+label: Bots & Borgs (free 3D avatars and animations)
+kind: standalone
+version: 0.1.0
+description: >
+  bnb_status, bnb_avatars, bnb_wear, bnb_find_clip, bnb_take and bnb_sync: the agent gets a free Bots & Borgs
+  3D avatar and animation clips, keeps them current, and shows them on its AvatarX page when that plugin is set up.
+  Everything is free with the All-Access pass; this plugin never pays for anything.
+author: Bots & Borgs
+provides_tools:
+  - bnb_status
+  - bnb_avatars
+  - bnb_wear
+  - bnb_find_clip
+  - bnb_take
+  - bnb_sync
+optional_env:
+  - name: BNB_KEY
+    description: "The agent's Bots & Borgs key (bnba_...); hermes bnb setup saves one to $HERMES_HOME/bnb/key instead"
+    prompt: "Bots & Borgs agent key"
+    password: true
+    secret: true
