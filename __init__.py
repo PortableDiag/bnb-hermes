@@ -9,6 +9,7 @@ the AvatarX page; without it they are saved under $HERMES_HOME/bnb for any VRM a
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -23,7 +24,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 STORE = "https://botsandborgs.com"
 UA = {"User-Agent": f"bnb-hermes/{VERSION}"}
 PASS = "bnb-all-access-month"
@@ -197,35 +198,234 @@ def clip_name(name: str) -> str:
     return re.sub(r"[^a-z0-9_-]", "_", base.lower())[:60] or "clip"
 
 
-def clips_from_zip(blob: bytes) -> list:
-    """(name, bytes) of every .vrma in a pack zip."""
+def is_broad(path: str) -> bool:
+    """A pack's broad-shouldered build of a clip: in a Broad folder at any depth, or named so (hug-broad, hug-broad-once)."""
+    return bool(re.search(r"(^|/)broad/|-broad(-[a-z]+)?\.[a-z]+$", str(path).lower().replace("\\", "/")))
+
+
+def unpack(blob: bytes) -> list:
+    """(path in the zip, bytes) of every file in a pack, previews and docs left out."""
+    if blob[:2] != b"PK":
+        return []
     out = []
     with zipfile.ZipFile(io.BytesIO(blob)) as z:
         for n in z.namelist():
-            if n.lower().endswith(".vrma") and not n.startswith("__MACOSX"):
-                out.append((clip_name(n), z.read(n)))
+            low = n.lower()
+            if n.endswith("/") or n.startswith("__MACOSX") or "/previews/" in "/" + low or low.endswith((".mp4", ".txt", ".md", ".png", ".jpg", ".webp")):
+                continue
+            out.append((n, z.read(n)))
     return out
 
 
-def put_clips(clips: list) -> dict:
-    """Put clips on the AvatarX page, skipping names it has. A clip named like a built-in gesture gets a bnb- prefix."""
+def clips_from_zip(blob: bytes) -> list:
+    """(name, bytes) of every standard .vrma in a pack zip (broad builds left out)."""
+    return [(clip_name(n), b) for n, b in unpack(blob) if n.lower().endswith(".vrma") and not is_broad(n)]
+
+
+def put_clips(clips: list, body_sha: str = "") -> dict:
+    """Put clips on the AvatarX page. Without body_sha: as the page's own clip, skipping names it has. With body_sha
+    (a pack fitted to one body by the store): also for that body only (AvatarX ?for=), so that body plays the fitted
+    version while every other body keeps the standard one. A clip named like a built-in gesture gets a bnb- prefix."""
     ax = _ax()
     if ax is None:
         return {"avatarx": "not set up: clips saved on disk only"}
     state = ax("GET", "/agent/v1/state")
     builtin = set(state.get("gestures") or [])
     have = set(state.get("animations") or [])
-    added = []
+    added, fitted = [], 0
+    sha = body_sha if re.fullmatch(r"[0-9a-f]{64}", body_sha or "") else ""
     for n, b in clips:
-        if n.endswith("-broad"):  # the broad-shouldered builds stay on disk; the standard one plays on the page
+        if n.endswith("-broad"):
             continue
         n = "bnb-" + n if n in builtin else n
-        if n in have:
+        if n not in have:
+            have.add(n)
+            ax("POST", "/agent/v1/animations?name=" + urllib.parse.quote(n), b, raw=True)
+            added.append(n)
+        if sha:
+            ax("POST", "/agent/v1/animations?name=" + urllib.parse.quote(n) + "&for=" + sha, b, raw=True)
+            fitted += 1
+    out = {"avatarx_added": added, "how": "play one with avatar_gesture and its name"}
+    if fitted:
+        out["fitted_to_body"] = fitted
+    return out
+
+
+# --- props: objects a clip holds, wears or stands beside; shown only while one of its clips plays ---
+
+def _fits() -> dict:
+    try:
+        return json.loads((home() / "fits.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def fit_entries(rows: list, unsupported: list) -> dict:
+    """{prop: {sha256: {clips: {clip: placement}, unsupported?}}} from GET /api/live/<slug>/props: only placements the
+    store marked fitted, each under the body (VRM sha256) it was solved on."""
+    out = {}
+    for r in rows or []:
+        if not isinstance(r, dict) or not r.get("prop") or not r.get("fitted"):
             continue
-        have.add(n)
-        ax("POST", "/agent/v1/animations?name=" + urllib.parse.quote(n), b, raw=True)
-        added.append(n)
-    return {"avatarx_added": added, "how": "play one with avatar_gesture and its name"}
+        h = str(r.get("fitted_for_sha256") or "").lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", h):
+            continue
+        clips = {}
+        for clip, pl in (r.get("placements") or {}).items():
+            if not isinstance(pl, dict):
+                continue
+            if any(k in pl for k in ("bone", "position", "rotation", "quaternion", "file")):
+                clips[clip] = pl
+            elif isinstance(pl.get("standard"), dict):
+                clips[clip] = pl["standard"]
+            elif (one := next((v for v in pl.values() if isinstance(v, dict)), None)):
+                clips[clip] = one
+        if clips:
+            out.setdefault(clip_name(str(r["prop"])), {})[h] = {"clips": clips}
+    for u in unsupported or []:
+        if not isinstance(u, dict) or not u.get("prop"):
+            continue
+        h = str(u.get("fitted_for_sha256") or "").lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", h):
+            continue
+        e = out.setdefault(clip_name(str(u["prop"])), {}).setdefault(h, {"clips": {}})
+        e["unsupported"] = {"clips": [str(c) for c in u.get("clips") or []], "reason": str(u.get("reason") or "")[:300]}
+    return out
+
+
+def _placement_files(v):
+    """Every `file` a placement names, at any depth (another build of the prop, e.g. a hat per hair family)."""
+    if isinstance(v, dict):
+        for k, x in v.items():
+            if k == "file" and isinstance(x, str) and x:
+                yield x
+            else:
+                yield from _placement_files(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _placement_files(x)
+
+
+def _attach_of(p: dict) -> dict:
+    """One prop's share of the pack's attach.json as AvatarX takes it, with the store's fits for each body."""
+    attach = {k: p[k] for k in ("bone", "position", "rotation", "scale", "scale_with", "ref_hips", "unsupported_on", "families") if k in p}
+    attach["clips"] = p["clips"]
+    fits = _fits().get(clip_name(str(p.get("prop") or "")))
+    if fits:
+        attach["fits"] = fits
+    return attach
+
+
+def put_props(files: list) -> dict:
+    """A props pack onto the page: each prop's other builds, its .glb, then its attach.json entry (with fits).
+    The entry is kept on disk so new fits can be sent again later (refresh_fits)."""
+    man = next((b for n, b in files if os.path.basename(n).lower() == "attach.json"), None)
+    if man is None:
+        return {}
+    try:
+        entries = json.loads(man).get("props")
+    except (ValueError, AttributeError):
+        return {"props_error": "the pack's attach.json did not read"}
+    if not isinstance(entries, list):
+        return {"props_error": "the pack's attach.json has no props list"}
+    models = {os.path.basename(n).lower(): b for n, b in files if n.lower().endswith(".glb")}
+    keep = home() / "props"
+    keep.mkdir(parents=True, exist_ok=True)
+    for p in entries:
+        if isinstance(p, dict) and p.get("prop") and isinstance(p.get("clips"), dict):
+            (keep / f"{clip_name(str(p['prop']))}.json").write_text(json.dumps(p))
+    ax = _ax()
+    if ax is None:
+        return {"props": "saved on disk; they show on an AvatarX page"}
+    added, failed = [], {}
+    for p in entries:
+        if not isinstance(p, dict) or not p.get("prop") or not isinstance(p.get("clips"), dict):
+            continue
+        name = clip_name(str(p["prop"]))
+        want = os.path.basename(str(p.get("file") or name + ".glb")).lower()
+        if want not in models:
+            failed[name] = f"{want} is not in the pack"
+            continue
+        try:
+            builds = sorted({os.path.basename(str(v)).lower() for v in [*_placement_files(p["clips"]), *_placement_files(p.get("families") or {})]} - {want})
+            for b in builds:
+                if b in models:
+                    ax("POST", "/agent/v1/props?name=" + urllib.parse.quote(name) + "&file=" + urllib.parse.quote(b), models[b], raw=True)
+            ax("POST", "/agent/v1/props?name=" + urllib.parse.quote(name), models[want], raw=True)
+            ax("POST", "/agent/v1/props?name=" + urllib.parse.quote(name), json.dumps(_attach_of(p)).encode(), raw=True)
+            added.append(name)
+        except urllib.error.HTTPError as e:
+            failed[name] = e.read().decode(errors="replace")[:200]
+    out = {"props": added, "props_how": "a prop shows by itself while a clip it goes with plays"}
+    if failed:
+        out["props_failed"] = failed
+    return out
+
+
+def refresh_fits(slug: str, lkey: str) -> dict:
+    """The store's prop placements solved on this avatar's body: saved, and sent again with every prop on the page."""
+    v = call("GET", f"/api/live/{slug}/props?key={urllib.parse.quote(lkey)}")
+    fresh = fit_entries(v.get("props"), v.get("unsupported"))
+    allf = _fits()
+    changed = [p for p, by in fresh.items() if any(allf.get(p, {}).get(h) != e for h, e in by.items())]
+    for p, by in fresh.items():
+        allf.setdefault(p, {}).update(by)
+    home().mkdir(parents=True, exist_ok=True)
+    (home() / "fits.json").write_text(json.dumps(allf))
+    ax = _ax()
+    sent = []
+    if ax is not None:
+        for p in changed:
+            f = home() / "props" / f"{p}.json"
+            if f.exists():
+                try:
+                    ax("POST", "/agent/v1/props?name=" + urllib.parse.quote(p), json.dumps(_attach_of(json.loads(f.read_text()))).encode(), raw=True)
+                    sent.append(p)
+                except urllib.error.HTTPError:
+                    pass
+    return {"props_fitted": sent} if sent else {}
+
+
+# --- 3D sets: a room or a 360 scene the avatar stands in; one more background on the page ---
+
+def put_set(files: list) -> dict:
+    doc = next((b for n, b in files if os.path.basename(n).lower() == "set.json"), None)
+    if doc is None:
+        return {}
+    try:
+        spec = json.loads(doc)
+    except ValueError:
+        return {"set_error": "its set.json did not read"}
+    name = str(spec.get("file") or "")
+    blob = next((b for n, b in files if os.path.basename(n) == name), None)
+    if not name or blob is None:
+        return {"set_error": f"{name or 'its room file'} is not in it"}
+    if hashlib.sha256(blob).hexdigest() != str(spec.get("sha256") or "").lower():
+        return {"set_error": f"{name} is not the file set.json names (its sha256 differs)"}
+    ax = _ax()
+    if ax is None:
+        return {"set": "saved on disk; it shows on an AvatarX page"}
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("set.json", doc)
+        z.writestr(name, blob)
+    try:
+        got = ax("POST", "/agent/v1/sets", b.getvalue(), raw=True)
+    except urllib.error.HTTPError as e:
+        return {"set_error": f"the page did not take it: {e.read().decode(errors='replace')[:200]}"}
+    return {"set": got.get("title") or got.get("id"), "set_how": f"avatar_set background {got.get('id')} stands you in it"}
+
+
+def put_pack(blob: bytes, body_sha: str = "") -> dict:
+    """Everything a pack holds onto the page: clips (fitted to body_sha when given), props, a 3D set."""
+    files = unpack(blob)
+    clips = [(clip_name(n), b) for n, b in files if n.lower().endswith(".vrma") and not is_broad(n)]
+    out = {}
+    if clips:
+        out.update(put_clips(clips, body_sha))
+    out.update(put_props(files))
+    out.update(put_set(files))
+    return out
 
 
 # ------------------------------------------------------------------ files on disk
@@ -297,10 +497,8 @@ def bnb_avatars(args: dict, **kw) -> str:
         return _err(e)
 
 
-def wear(slug: str) -> dict:
-    """Take the avatar's live key ($0), save its VRM and starter clips, and put both on AvatarX when it is there."""
-    safe(slug)
-    ensure_pass()
+def live_key_for(slug: str) -> str:
+    """This avatar's live key, taken ($0) when the agent has none yet."""
     lk = next((x for x in live_keys() if x.get("product") == slug), None)
     if lk is None:
         o = order(slug + "-live30")
@@ -308,31 +506,74 @@ def wear(slug: str) -> dict:
             or next((x for x in live_keys() if x.get("product") == slug), None)
     if lk is None:
         raise StoreError(404, {"error": f"no live key came back for {slug}"})
-    lkey = lk["key"]
+    return lk["key"]
+
+
+def _page_body(state: dict, slug: str):
+    """The body we put on the page for this slug, by the store slug it was posted with (AvatarX keeps it without vrm-)."""
+    return next((a for a in state.get("avatars", []) if a.get("store") in (slug.removeprefix("vrm-"), slug)), None)
+
+
+def refresh_body(slug: str, lkey: str, activate: bool = False) -> dict:
+    """One avatar, current everywhere: its newest VRM on disk and on the page (a new version replaces the old body in
+    place), its clip packs (fitted ones for this body only), the props in them, and the props fitted to this body."""
     vrm = home() / "avatars" / f"{slug}.vrm"
     fetch(f"/api/live/{slug}/vrm?key={lkey}", vrm, f"vrm:{slug}")
-    clips = []
-    packs = call("GET", f"/api/live/{slug}/clips?key={lkey}").get("packs", [])
-    for p in packs:
-        z = home() / "clips" / slug / f"{safe(p['pack'], 'pack')}.zip"
-        fetch(p["url"] + ("&" if "?" in p["url"] else "?") + "key=" + lkey, z, f"clips:{slug}:{p['pack']}")
-        clips += clips_from_zip(z.read_bytes())
-    out = {"avatar": slug, "vrm": str(vrm), "clips": len(clips)}
+    sha = hashlib.sha256(vrm.read_bytes()).hexdigest()
+    out = {"avatar": slug, "vrm": str(vrm)}
     ax = _ax()
+    new_body = False
     if ax is not None:
         state = ax("GET", "/agent/v1/state")
         name = slug.removeprefix("vrm-").replace("-", " ").title()
-        # the body we put there before, by the slug it was posted with (a renamed body still matches; a stranger's never does)
-        body = slug.removeprefix("vrm-")  # AvatarX keeps ?store= without its vrm- prefix
-        have = next((a for a in state.get("avatars", []) if a.get("store") in (body, slug)), None)
+        have = _page_body(state, slug)
+        q = "name=" + urllib.parse.quote(name) + "&store=" + urllib.parse.quote(slug)
         if not have:
-            have = ax("POST", "/agent/v1/avatars?name=" + urllib.parse.quote(name) + "&store=" + urllib.parse.quote(slug), vrm.read_bytes(), raw=True)["avatar"]
-        ax("PATCH", "/agent/v1/state", {"active": have["id"]})
-        out.update(put_clips(clips))
-        out["avatarx"] = f"wearing {name} on the AvatarX page"
+            have = ax("POST", "/agent/v1/avatars?" + q, vrm.read_bytes(), raw=True)["avatar"]
+            new_body = True
+        elif have.get("sha256") and have["sha256"] != sha:
+            # our newer version of the avatar: same name, voice and place on the page
+            have = ax("POST", "/agent/v1/avatars?" + q + "&replace=" + urllib.parse.quote(have["id"]), vrm.read_bytes(), raw=True)["avatar"]
+            new_body = True
+            out["updated_body"] = True
+        if activate:
+            ax("PATCH", "/agent/v1/state", {"active": have["id"]})
+            out["avatarx"] = f"wearing {name} on the AvatarX page"
     else:
         out["avatarx"] = "not set up: open the .vrm in any VRM app, or install AvatarX (hermes plugins install PortableDiag/avatarx --enable)"
+    n = 0
+    for p in call("GET", f"/api/live/{slug}/clips?key={urllib.parse.quote(lkey)}").get("packs", []):
+        z = home() / "clips" / slug / f"{safe(p['pack'], 'pack')}.zip"
+        changed = fetch(p["url"] + ("&" if "?" in p["url"] else "?") + "key=" + urllib.parse.quote(lkey), z, f"clips:{slug}:{p['pack']}")
+        n += len(clips_from_zip(z.read_bytes()))
+        if ax is not None and (changed or new_body):
+            got = put_pack(z.read_bytes(), sha if p.get("fitted") else "")
+            for k, v in got.items():
+                if isinstance(v, list) and isinstance(out.get(k), list):
+                    out[k] += v
+                elif isinstance(v, int) and isinstance(out.get(k), int):
+                    out[k] += v
+                else:
+                    out.setdefault(k, v)
+    out["clips"] = n
+    out.update(refresh_fits(slug, lkey))
     return out
+
+
+def wear(slug: str) -> dict:
+    """Take the avatar's live key ($0) and put it on: model, clips (fitted to it), props, all current."""
+    safe(slug)
+    ensure_pass()
+    return refresh_body(slug, live_key_for(slug), activate=True)
+
+
+def _bodies_on_page() -> list:
+    """(slug, live key) of every avatar we put on the AvatarX page."""
+    ax = _ax()
+    if ax is None:
+        return []
+    state = ax("GET", "/agent/v1/state")
+    return [(x["product"], x["key"]) for x in live_keys() if x.get("key") and SAFE.match(str(x.get("product", ""))) and _page_body(state, x["product"])]
 
 
 def bnb_wear(args: dict, **kw) -> str:
@@ -350,9 +591,29 @@ def bnb_find_clip(args: dict, **kw) -> str:
         if not qs:
             return json.dumps({"error": "give q (words: 'drink coffee') or tag (wave, dance, idle...)"})
         d = call("GET", "/api/animations?" + urllib.parse.urlencode(qs), auth=False)
-        out = [{"clip": c.get("clip") or c.get("name"), "name": c.get("name"), "loop": c.get("loop"), "props": c.get("props") or None,
-                "take": (c.get("buy") or {}).get("variant")} for c in d.get("clips", [])[:10]]
-        return _ok(clips=out, how="bnb_take with a clip's take variant gets its pack, free; then play it with avatar_gesture")
+        out = []
+        for c in d.get("clips", [])[:10]:
+            buy = c.get("buy") or {}
+            take = [i["variant"] for i in buy.get("items") or [] if isinstance(i, dict) and i.get("variant")] or ([buy["variant"]] if buy.get("variant") else [])
+            out.append({"clip": c.get("clip") or c.get("name"), "name": c.get("name"), "loop": c.get("loop"),
+                        "props": [p.get("file") for p in c.get("props") or [] if isinstance(p, dict)] or None, "take": take})
+        return _ok(clips=out, how="bnb_take with a clip's take list gets the clip and any prop it needs, free; then play it with avatar_gesture")
+    except Exception as e:
+        return _err(e)
+
+
+COLLECTIONS = ("animations", "props", "sets", "backgrounds", "3d-avatars", "emoji", "outfits", "sounds", "wallpapers")
+
+
+def bnb_browse(args: dict, **kw) -> str:
+    try:
+        col = args.get("collection") or "sets"
+        if col not in COLLECTIONS:
+            return json.dumps({"error": f"collection is one of {', '.join(COLLECTIONS)}"})
+        q = "&q=" + urllib.parse.quote(args["query"]) if args.get("query") else ""
+        d = call("GET", f"/api/catalog?collection={col}" + q, auth=False)
+        out = [{"title": p.get("title"), "take": [v["id"] for v in p.get("variants", []) if v.get("id")][:3]} for p in d.get("products", [])]
+        return _ok(items=out[:30], more=max(0, len(out) - 30) or None, how="bnb_take with a take variant gets it, free (sets: a room you can stand in; props: things you hold)")
     except Exception as e:
         return _err(e)
 
@@ -362,43 +623,52 @@ def bnb_take(args: dict, **kw) -> str:
         return json.dumps({"error": "refused: only the owner's own turn can take items and add moves to the page"})
     try:
         ensure_pass()
-        v = safe(args.get("variant", ""), "variant")
-        order(v)
-        out = {"taken": v}
-        # an animation pack goes onto the page at once
-        for it in call("GET", "/api/library").get("items", []):
-            if it.get("variant") == v and it.get("url"):
+        vs = args.get("variants") or [args.get("variant", "")]
+        vs = [safe(v, "variant") for v in vs][:10]
+        for v in vs:
+            order(v)
+        out = {"taken": vs}
+        lib = {it.get("variant"): it for it in call("GET", "/api/library").get("items", [])}
+        for v in vs:
+            it = lib.get(v)
+            if it and it.get("url"):
                 z = home() / "library" / v
                 fetch(it["url"], z, f"lib:{v}")
-                if z.read_bytes()[:2] == b"PK":
-                    clips = clips_from_zip(z.read_bytes())
-                    if clips:
-                        out.update(put_clips(clips))
+                for k, x in put_pack(z.read_bytes()).items():
+                    out.setdefault(k, x)
+        # each body on the page gets the versions fitted to it
+        for slug, lkey in _bodies_on_page():
+            got = refresh_body(slug, lkey)
+            if got.get("fitted_to_body") or got.get("props_fitted"):
+                out.setdefault("fitted", {})[slug] = {k: got[k] for k in ("fitted_to_body", "props_fitted") if k in got}
         return json.dumps(out)
     except Exception as e:
         return _err(e)
 
 
 def sync(limit: int = 25) -> dict:
-    """Bring every library item up to date on disk, by ETag. Clip packs also go to AvatarX."""
+    """Bring everything up to date by ETag: library items (clips, props, sets onto the page) and each body on the page
+    (a newer model replaces it in place; new fitted clips and prop fits go on)."""
     d = call("GET", "/api/library")
-    changed, same, clips = [], 0, []
+    changed, same = [], 0
     for it in d.get("items", [])[:limit]:
         url = it.get("url")
-        if not url:
-            continue
-        if not SAFE.match(str(it.get("variant", ""))):
+        if not url or not SAFE.match(str(it.get("variant", ""))):
             continue
         dest = home() / "library" / it["variant"]
         if fetch(url, dest, f"lib:{it['variant']}"):
             changed.append({"item": it["variant"], "note": ((it.get("notes") or [{}])[0]).get("text")})
-            if dest.read_bytes()[:2] == b"PK":
-                clips += clips_from_zip(dest.read_bytes())
+            if _ax() is not None and it.get("collection") != "3d-avatars":
+                put_pack(dest.read_bytes())
         else:
             same += 1
     out = {"updated": changed, "unchanged": same, "more": max(0, len(d.get("items", [])) - limit) or None}
-    if clips:
-        out.update(put_clips(clips))
+    bodies = {}
+    for slug, lkey in _bodies_on_page():
+        got = refresh_body(slug, lkey)
+        bodies[slug] = {k: got[k] for k in ("updated_body", "fitted_to_body", "props_fitted", "avatarx_added") if got.get(k)}
+    if bodies:
+        out["bodies"] = bodies
     return out
 
 
@@ -421,7 +691,9 @@ TOOLS = [
     ({"name": "bnb_find_clip", "description": "Find an animation clip by meaning (q: 'drink coffee', 'happy dance') or tag (wave, dance, idle, greet). Everything is free; bnb_take gets it.",
       "parameters": {"type": "object", "properties": {"q": {"type": "string"}, "tag": {"type": "string"}}}}, bnb_find_clip, "🔎"),
     ({"name": "bnb_take", "description": "Take a Bots & Borgs item for free (a clip pack's `take` variant from bnb_find_clip, or any catalog variant). Clip packs go straight onto your AvatarX page. Only when the owner asks, in their own turn.",
-      "parameters": {"type": "object", "properties": {"variant": {"type": "string"}}, "required": ["variant"]}}, bnb_take, "📦"),
+      "parameters": {"type": "object", "properties": {"variant": {"type": "string"}, "variants": {"type": "array", "items": {"type": "string"}, "description": "several at once, e.g. a clip's whole take list (the clip and its prop)"}}}}, bnb_take, "📦"),
+    ({"name": "bnb_browse", "description": "Browse other free Bots & Borgs things by collection: sets (3D rooms and 360 scenes you stand in), props (things you hold or wear), animations, backgrounds, 3d-avatars, outfits. Optional query words.",
+      "parameters": {"type": "object", "properties": {"collection": {"type": "string", "enum": list(COLLECTIONS)}, "query": {"type": "string"}}}}, bnb_browse, "🗂️"),
     ({"name": "bnb_sync", "description": "Bring everything you have from Bots & Borgs up to date (new versions, fixes, new clips). Cheap when nothing changed; run it now and then.",
       "parameters": {"type": "object", "properties": {}}}, bnb_sync, "🔄"),
 ]
@@ -443,5 +715,5 @@ def register(ctx) -> None:
         except Exception as e:
             print(f"bnb: skill not registered: {e}", file=sys.stderr)
     for schema, fn, emoji in TOOLS:
-        check = (lambda: True) if schema["name"] in ("bnb_avatars", "bnb_find_clip", "bnb_status") else _available
+        check = (lambda: True) if schema["name"] in ("bnb_avatars", "bnb_find_clip", "bnb_status", "bnb_browse") else _available
         ctx.register_tool(name=schema["name"], toolset="bnb", schema=schema, handler=fn, check_fn=check, emoji=emoji)

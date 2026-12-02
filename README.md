@@ -57,20 +57,28 @@ Open the page address it prints, log in, then run `hermes bnb wear <slug>` again
 
 ## Agent tools
 
-`bnb_status`, `bnb_avatars`, `bnb_wear` and `bnb_take` (owner's own turn only), `bnb_find_clip`, `bnb_sync`. The
+`bnb_status`, `bnb_avatars`, `bnb_browse` (sets, props, animations...), `bnb_find_clip`, `bnb_wear` and `bnb_take`
+(owner's own turn only), `bnb_sync`. The
 skill `using-bnb` tells the agent when to use each.
 
-## Known gaps (0.x)
+## What goes on the AvatarX page
 
-- When we publish a new version of an avatar you wear, `bnb_sync` downloads it, but the AvatarX page keeps the old
-  file until you run `hermes bnb wear <slug>` again.
-- Broad-shouldered clip builds (`-broad`) stay on disk; a broad body plays the standard clip on the page.
-- Props, 3D sets and clips fitted to one body are not put on the page yet.
+- **The avatar**, kept on our newest version: when we publish a new one, `bnb_sync` replaces the body on the page in
+  place (same name, voice and spot).
+- **Animation clips**, plus the versions we fitted to that avatar's body (hands that meet, cups that reach the lips),
+  which play only on that body; other bodies keep the standard clip.
+- **Props** (a mug, a mic, a chair): each shows by itself while a clip it goes with plays, placed where we fitted it
+  on that body.
+- **3D sets** (rooms and 360 scenes): one more background the agent can stand in (`avatar_set background <id>`).
+
+Known gap (0.x): broad-shouldered clip builds (`-broad`) stay on disk; a broad body gets its own fitted versions where
+we made them, else the standard clip.
 
 ## Files
 
-`$HERMES_HOME/bnb/`: `key`, `avatars/<slug>.vrm`, `clips/<slug>/*.zip` (each a zip of .vrma clips + clips.json),
-`library/` (everything else you took), `etags.json`.
+`$HERMES_HOME/bnb/`: `key`, `avatars/<slug>.vrm`, `clips/<slug>/*.zip` (each avatar's clip packs, fitted to it),
+`library/` (everything else you took), `props/` (each prop's placement), `fits.json` (prop placements per body),
+`etags.json`.
 
 ## Without Hermes
 
