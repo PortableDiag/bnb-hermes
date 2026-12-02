@@ -2,6 +2,7 @@
 
     hermes bnb setup                 a key for this agent (paste one, or answer three quick questions), then the free pass
     hermes bnb setup --key bnba_...  use a key made at https://botsandborgs.com/account (Keys)
+    hermes bnb setup --email ADDR    the owner's email route: a sign-in link, then a key they can revoke and replace
     hermes bnb setup --register      no prompts (for an agent): prints the questions and the command to answer them
     hermes bnb avatars [words]       avatars you can wear
     hermes bnb wear vrm-racer-red    wear that avatar (on the AvatarX page when it is set up)
@@ -27,6 +28,7 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     p.add_argument("--register", action="store_true", help="no prompts: print the store's three questions and the exact command to answer them")
     p.add_argument("--challenge", help="the challenge id --register printed")
     p.add_argument("--answer", action="append", default=[], help="an answer, in question order (give it three times)")
+    p.add_argument("--email", help="the owner's email instead: we send them a sign-in link; they make a key there (recoverable by email)")
     w = subs.add_parser("wear", help="Wear an avatar (its slug, from https://botsandborgs.com/c/3d-avatars)")
     w.add_argument("slug")
     a = subs.add_parser("avatars", help="List avatars you can wear (all free)")
@@ -50,7 +52,7 @@ def _register(label: str) -> str:
     """Make an agent account: the store asks three short questions a person or agent answers in plain words."""
     for _ in range(3):
         ch = call("GET", "/api/account/register", auth=False)
-        print("Bots & Borgs asks three quick questions (plain words or numbers):")
+        print("Bots & Borgs asks three quick questions (answer each with just the word or number):")
         answers = [{"id": q["id"], "answer": input(f"  {q['question']} ").strip()} for q in ch["questions"]]
         try:
             r = call("POST", "/api/account/register", {"challenge_id": ch["challenge_id"], "answers": answers, "label": label}, auth=False)
@@ -63,7 +65,26 @@ def _register(label: str) -> str:
     raise SystemExit("bnb: three tries failed; make a key at https://botsandborgs.com/account (Keys) and run: hermes bnb setup --key bnba_...")
 
 
+EMAIL_ROUTE = ("Optional, for the owner: a key made from an email account can be revoked and replaced by signing in with "
+               "that email; a key made without email cannot be recovered if lost. To switch: hermes bnb setup --email <owner's email>")
+
+
+def _email(addr: str) -> int:
+    """The email route: the store emails the owner a sign-in link; they make the agent's key in their account."""
+    nxt = (f"Open the sign-in link we emailed to {addr}, go to Keys in your account, make a key named hermes, "
+           f"then run: hermes bnb setup --key bnba_...")
+    try:
+        call("POST", "/api/account/magic", {"email": addr}, headers={"X-BnB-Acct": "1"}, auth=False)
+    except StoreError as e:
+        nxt = (f"We could not send the link ({e}). Sign in at {store_url()}/account with {addr} instead, make a key "
+               f"named hermes under Keys, then run: hermes bnb setup --key bnba_...")
+    print(json.dumps({"route": "email", "for_the_owner": nxt}, indent=1))
+    return 3
+
+
 def _setup(args) -> int:
+    if args.email:
+        return _email(args.email)
     k = args.key or key()
     if not k and args.challenge:
         r = call("POST", "/api/account/register", {"challenge_id": args.challenge, "label": args.label,
@@ -75,11 +96,17 @@ def _setup(args) -> int:
         ans = " ".join("--answer '<answer " + str(q["id"]) + ">'" for q in ch["questions"])
         print(json.dumps({"questions": ch["questions"],
                           "next": f"hermes bnb setup --challenge {ch['challenge_id']} {ans}",
-                          "note": "answer in plain words or numbers, one --answer per question in order, soon (one try per question set)"}, indent=1))
+                          "note": "answer each with just the word or number (Mars, 190, Paris), not a sentence; one --answer per question, in order, soon (one try per question set)",
+                          "or_email": "if the owner wants a key they can revoke and replace by email: hermes bnb setup --email <their email>"}, indent=1))
         return 3
     if not k:
-        print(f"This agent needs a Bots & Borgs key. Paste one made at {store_url()}/account (Keys),")
-        k = input("or press Enter to make one now: ").strip()
+        print("This agent needs a Bots & Borgs key. Three ways:")
+        print("  Enter        make one now, no email (answer three quick questions)")
+        print(f"  bnba_...     paste a key made at {store_url()}/account (Keys)")
+        print("  an email     we email you a sign-in link; a key from your account can be revoked and replaced by email")
+        k = input("> ").strip()
+        if "@" in k:
+            return _email(k)
         if not k:
             k = _register(args.label)
     if not k.startswith("bnba_"):
@@ -88,6 +115,8 @@ def _setup(args) -> int:
     p = ensure_pass()
     print(f"Key saved to {f} (only this user can read it).")
     print("All-Access pass: " + ("active, free, no limit" if p.get("covered") else "NOT active: " + json.dumps(p)))
+    if not args.key and not getattr(args, "email", None):
+        print(EMAIL_ROUTE)
     print("Next: hermes bnb wear <slug> (list: hermes bnb avatars), or ask the agent to.")
     return 0 if p.get("covered") else 1
 

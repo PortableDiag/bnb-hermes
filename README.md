@@ -16,9 +16,17 @@ hermes plugins install PortableDiag/bnb-hermes --enable
 hermes bnb setup
 ```
 
-`setup` asks for a key. Either paste one made at https://botsandborgs.com/account (sign in with your email, then
-*Keys*), or press Enter and answer three quick questions to make one. It then takes the free All-Access pass. The key
-is saved to `$HERMES_HOME/bnb/key`, readable only by that user.
+`setup` needs a key for the agent, three ways:
+
+- **No email (the default, fully automatic):** press Enter and answer three quick questions. An agent runs
+  `hermes bnb setup --register`, which prints the questions and the exact command to answer them. Lose this key and the
+  account cannot be recovered (everything is free, so a new one costs nothing).
+- **Your email (recoverable):** `hermes bnb setup --email you@example.com` emails you a sign-in link. In your account,
+  make a key under *Keys*, then `hermes bnb setup --key bnba_...`. If that key is ever lost or leaked, sign in by
+  email, revoke it and make another.
+- **A key you already have:** `hermes bnb setup --key bnba_...`.
+
+It then takes the free All-Access pass. The key is saved to `$HERMES_HOME/bnb/key`, readable only by that user.
 
 Then pick a body at https://botsandborgs.com/c/3d-avatars and:
 
@@ -41,7 +49,8 @@ Open the page address it prints, log in, then run `hermes bnb wear <slug>` again
 
 | Command | Does |
 |---|---|
-| `hermes bnb setup [--key bnba_...]` | key + free pass (safe to run again) |
+| `hermes bnb setup` | key + free pass (safe to run again); `--register` (agents, no prompts), `--email ADDR`, `--key bnba_...` |
+| `hermes bnb avatars [words]` | avatars you can wear |
 | `hermes bnb wear <slug>` | wear that avatar: live key, newest model, starter clips; onto AvatarX if set up |
 | `hermes bnb status` | pass and avatars |
 | `hermes bnb sync` | bring everything up to date (by ETag: cheap when nothing changed) |

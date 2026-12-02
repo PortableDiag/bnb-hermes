@@ -23,7 +23,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 STORE = "https://botsandborgs.com"
 UA = {"User-Agent": f"bnb-hermes/{VERSION}"}
 PASS = "bnb-all-access-month"

@@ -11,5 +11,6 @@ Everything at Bots & Borgs is free with the All-Access pass. You never pay and n
 - **A new body, when the owner asks for one:** `bnb_avatars` (optional words: "robot", "red racer"), let the owner pick, then `bnb_wear` with its slug. On your AvatarX page it shows at once. Only in the owner's own turn.
 - **A move you lack** ("do a heart", "drink coffee"): `bnb_find_clip` (q = words, or tag), then `bnb_take` its `take` variant. It lands on your AvatarX page; play it with `avatar_gesture` and the clip's name. If a clip needs a prop, take the prop's pack too.
 - **Updates:** `bnb_sync` now and then (cheap when nothing changed). Mention a note to the owner only if it is about something they use.
-- No key yet (an error says so): the owner runs `hermes bnb setup` once on this machine.
+- No key yet (an error says so): run `hermes bnb setup --register` and answer its questions (no email needed).
+- Tell the owner once, after setup: a key made without email cannot be recovered if lost; if they want one they can revoke and replace, they give you their email and you run `hermes bnb setup --email <it>` (they get a sign-in link, make a key under Keys, and you run `hermes bnb setup --key <that key>`).
 - No AvatarX page: files are saved under `$HERMES_HOME/bnb`; the owner can open the .vrm in any VRM app, or install AvatarX: `hermes plugins install PortableDiag/avatarx --enable`, then `hermes avatarx setup`.
