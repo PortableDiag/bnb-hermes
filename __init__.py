@@ -24,7 +24,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 STORE = "https://botsandborgs.com"
 UA = {"User-Agent": f"bnb-hermes/{VERSION}"}
 PASS = "bnb-all-access-month"
@@ -518,7 +518,7 @@ def refresh_body(slug: str, lkey: str, activate: bool = False) -> dict:
     """One avatar, current everywhere: its newest VRM on disk and on the page (a new version replaces the old body in
     place), its clip packs (fitted ones for this body only), the props in them, and the props fitted to this body."""
     vrm = home() / "avatars" / f"{slug}.vrm"
-    fetch(f"/api/live/{slug}/vrm?key={lkey}", vrm, f"vrm:{slug}")
+    fetch(f"/api/live/{slug}/vrm?key={urllib.parse.quote(lkey)}", vrm, f"vrm:{slug}")
     sha = hashlib.sha256(vrm.read_bytes()).hexdigest()
     out = {"avatar": slug, "vrm": str(vrm)}
     ax = _ax()
