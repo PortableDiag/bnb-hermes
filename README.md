@@ -69,7 +69,10 @@ skill `using-bnb` tells the agent when to use each.
   which play only on that body; other bodies keep the standard clip.
 - **Props** (a mug, a mic, a chair): each shows by itself while a clip it goes with plays, placed where we fitted it
   on that body.
-- **3D sets** (rooms and 360 scenes): one more background the agent can stand in (`avatar_set background <id>`).
+- **3D sets** (rooms and 360 scenes): one more background the agent can stand in (`avatar_set background <id>`), with
+  every file its set.json names (ambience, placed sounds, destructible and tree fall sounds, shaders, details; at most 28).
+  When the page is AvatarX 0.4.403 or later, `bnb_sync` sends a set with destructible or tree sounds once more if it was
+  last sent to an older page, which dropped those sounds.
 
 Known gap (0.x): broad-shouldered clip builds (`-broad`) stay on disk; a broad body gets its own fitted versions where
 we made them, else the standard clip.
@@ -78,7 +81,7 @@ we made them, else the standard clip.
 
 `$HERMES_HOME/bnb/`: `key`, `avatars/<slug>.vrm`, `clips/<slug>/*.zip` (each avatar's clip packs, fitted to it),
 `library/` (everything else you took), `props/` (each prop's placement), `fits.json` (prop placements per body),
-`etags.json`.
+`etags.json`, `sets_sent.json` (each set's sha256 and the AvatarX version it was last sent to).
 
 ## Without Hermes
 

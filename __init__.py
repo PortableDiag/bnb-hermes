@@ -24,7 +24,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 STORE = "https://botsandborgs.com"
 UA = {"User-Agent": f"bnb-hermes/{VERSION}"}
 PASS = "bnb-all-access-month"
@@ -388,6 +388,56 @@ def refresh_fits(slug: str, lkey: str) -> dict:
 
 # --- 3D sets: a room or a 360 scene the avatar stands in; one more background on the page ---
 
+SET_MAX_FILES = 28          # AvatarX: set.json, its room file, its sounds and shaders, at most 28 files
+SET_RESEND_AT = "0.4.403"  # AvatarX before this dropped a set's destructible sounds on install: resend sets with sounds once
+
+
+def _ver(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", str(v or ""))[:3]) or (0,)
+
+
+def set_refs(spec: dict) -> list:
+    """Every file name set.json mentions (room file first): ambience, shaders, details, placed sounds, destructible and tree
+    sounds, states. Read from its string values, so a field AvatarX learns later is carried without a plugin change."""
+    out = []
+
+    def walk(x):
+        if isinstance(x, dict):
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+        elif isinstance(x, str) and "." in x and "/" not in x and len(x) < 200 and x not in out:
+            out.append(x)
+    walk(spec.get("file"))
+    walk(spec)
+    return out
+
+
+def set_has_sounds(spec: dict) -> bool:
+    """Destructible or tree fall sounds: the files AvatarX before 0.4.403 did not keep."""
+    for d in spec.get("destructibles") or []:
+        if isinstance(d, dict) and ((d.get("on_destroy") or {}).get("sound") or any(isinstance(st, dict) and st.get("sound") for st in d.get("stages") or [])):
+            return True
+    tc = spec.get("tree_classes") or {}
+    return any(isinstance(tc.get(c), dict) and tc[c].get("sound") for c in ("sapling", "mid", "big"))
+
+
+def ax_version() -> str:
+    """The AvatarX page's version (GET /api/health, public), or "" when there is no page or it does not answer."""
+    base = _env("AVATARX_URL").rstrip("/")
+    if not base:
+        return ""
+    cert = _env("AVATARX_CERT")
+    ctx = ssl.create_default_context(cafile=cert) if cert else (ssl._create_unverified_context() if base.startswith(("https://127.", "https://localhost")) else None)
+    try:
+        with urllib.request.urlopen(base + "/api/health", timeout=20, context=ctx) as r:
+            return str(json.load(r).get("version") or "")
+    except Exception:
+        return ""
+
+
 def put_set(files: list) -> dict:
     doc = next((b for n, b in files if os.path.basename(n).lower() == "set.json"), None)
     if doc is None:
@@ -405,15 +455,54 @@ def put_set(files: list) -> dict:
     ax = _ax()
     if ax is None:
         return {"set": "saved on disk; it shows on an AvatarX page"}
+    by_name = {}
+    for n, b in files:
+        by_name.setdefault(os.path.basename(n), b)
+    extra = [f for f in set_refs(spec) if f != name and f.lower() != "set.json" and f in by_name][:SET_MAX_FILES - 2]
     b = io.BytesIO()
     with zipfile.ZipFile(b, "w", zipfile.ZIP_STORED) as z:
         z.writestr("set.json", doc)
         z.writestr(name, blob)
+        for f in extra:
+            z.writestr(f, by_name[f])
     try:
         got = ax("POST", "/agent/v1/sets", b.getvalue(), raw=True)
     except urllib.error.HTTPError as e:
         return {"set_error": f"the page did not take it: {e.read().decode(errors='replace')[:200]}"}
-    return {"set": got.get("title") or got.get("id"), "set_how": f"avatar_set background {got.get('id')} stands you in it"}
+    return {"set": got.get("title") or got.get("id"), "set_how": f"avatar_set background {got.get('id')} stands you in it", "set_files": 2 + len(extra)}
+
+
+def _sets_sent() -> dict:
+    try:
+        return json.loads((home() / "sets_sent.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_sets_sent(d: dict) -> None:
+    home().mkdir(parents=True, exist_ok=True)
+    (home() / "sets_sent.json").write_text(json.dumps(d, indent=1, sort_keys=True))
+
+
+def set_spec(blob: bytes):
+    """set.json of a pack zip, or None."""
+    doc = next((b for n, b in unpack(blob) if os.path.basename(n).lower() == "set.json"), None)
+    try:
+        return json.loads(doc) if doc is not None else None
+    except ValueError:
+        return None
+
+
+def needs_resend(variant: str, blob: bytes, axv: str, sent: dict) -> bool:
+    """An unchanged set goes to the page again once: when the page is AvatarX SET_RESEND_AT or later, this set has
+    destructible or tree sounds, and it was last sent to an older page (or before this plugin kept track)."""
+    if not axv or _ver(axv) < _ver(SET_RESEND_AT):
+        return False
+    spec = set_spec(blob)
+    if not spec or not set_has_sounds(spec):
+        return False
+    last = sent.get(variant) or {}
+    return last.get("sha256") != hashlib.sha256(blob).hexdigest() or _ver(last.get("avatarx")) < _ver(SET_RESEND_AT)
 
 
 def put_pack(blob: bytes, body_sha: str = "") -> dict:
@@ -650,7 +739,9 @@ def sync(limit: int = 25) -> dict:
     """Bring everything up to date by ETag: library items (clips, props, sets onto the page) and each body on the page
     (a newer model replaces it in place; new fitted clips and prop fits go on)."""
     d = call("GET", "/api/library")
-    changed, same = [], 0
+    changed, same, resent = [], 0, []
+    axv = ax_version() if _ax() is not None else ""
+    sent = _sets_sent()
     for it in d.get("items", [])[:limit]:
         url = it.get("url")
         if not url or not SAFE.match(str(it.get("variant", ""))):
@@ -659,10 +750,24 @@ def sync(limit: int = 25) -> dict:
         if fetch(url, dest, f"lib:{it['variant']}"):
             changed.append({"item": it["variant"], "note": ((it.get("notes") or [{}])[0]).get("text")})
             if _ax() is not None and it.get("collection") != "3d-avatars":
-                put_pack(dest.read_bytes())
+                blob = dest.read_bytes()
+                got = put_pack(blob)
+                if got.get("set") and not got.get("set_error") and set_spec(blob) is not None:
+                    sent[it["variant"]] = {"sha256": hashlib.sha256(blob).hexdigest(), "avatarx": axv}
         else:
             same += 1
+            if axv and dest.exists() and it.get("collection") != "3d-avatars":
+                blob = dest.read_bytes()
+                if needs_resend(it["variant"], blob, axv, sent):
+                    got = put_set(unpack(blob))
+                    if got.get("set") and not got.get("set_error"):
+                        sent[it["variant"]] = {"sha256": hashlib.sha256(blob).hexdigest(), "avatarx": axv}
+                        resent.append(it["variant"])
+    if axv:
+        _save_sets_sent(sent)
     out = {"updated": changed, "unchanged": same, "more": max(0, len(d.get("items", [])) - limit) or None}
+    if resent:
+        out["sets_resent"] = {"sets": resent, "why": f"AvatarX {axv} keeps the destructible and tree sounds older pages dropped"}
     bodies = {}
     for slug, lkey in _bodies_on_page():
         got = refresh_body(slug, lkey)
